@@ -1,0 +1,21 @@
+{
+  "name": "job-matcher",
+  "version": "2.0.0",
+  "description": "CV-based job matching web service",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node src/server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "axios": "^1.7.0",
+    "cheerio": "^1.0.0",
+    "express": "^4.21.0",
+    "multer": "^1.4.5-lts.1",
+    "pdf-parse": "^1.1.1",
+    "natural": "^8.0.1"
+  }
+}

@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: job-matcher
+    runtime: node
+    buildCommand: npm install
+    startCommand: node src/server.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+    plan: free
