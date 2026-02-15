@@ -24,7 +24,7 @@ async function searchRole(role) {
   const jobs = [];
   const slug = role.toLowerCase().replace(/\s+/g, '-');
 
-  for (let page = 1; page <= 2; page++) {
+  for (let page = 1; page <= 3; page++) {
     const url = `https://www.totaljobs.com/jobs/${slug}/in-london?page=${page}`;
 
     try {

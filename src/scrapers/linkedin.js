@@ -23,18 +23,16 @@ async function scrapeLinkedIn() {
 async function searchRole(role) {
   const query = encodeURIComponent(role);
   const location = encodeURIComponent('London, England, United Kingdom');
-  const url = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=${query}&location=${location}&f_TPR=r2592000&start=0`;
+  const allJobs = [];
+  const seen = new Set();
 
-  // LinkedIn guest API endpoint returns HTML fragments
-  // Fallback to the main search page
-  const urls = [
-    url,
-    `https://www.linkedin.com/jobs/search/?keywords=${query}&location=${location}&f_TPR=r2592000&position=1&pageNum=0`,
-  ];
+  // Try LinkedIn guest API with pagination
+  for (let page = 0; page < 3; page++) {
+    const start = page * 25;
+    const apiUrl = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=${query}&location=${location}&f_TPR=r2592000&start=${start}`;
 
-  for (const searchUrl of urls) {
     try {
-      const resp = await axios.get(searchUrl, {
+      const resp = await axios.get(apiUrl, {
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
           'Accept': 'text/html,application/xhtml+xml',
@@ -42,21 +40,16 @@ async function searchRole(role) {
         },
         timeout: 15000,
         maxRedirects: 5,
-        validateStatus: (s) => s < 500,
       });
 
-      if (resp.status >= 400) continue;
-
       const $ = cheerio.load(resp.data);
-      const jobs = [];
-      const seen = new Set();
+      let pageJobs = 0;
 
-      // LinkedIn public pages use base-card / base-search-card
       $('.base-card, .base-search-card, .job-search-card, li.result-card').each((_, el) => {
         const $el = $(el);
         const title = $el.find('h3, .base-search-card__title, .result-card__title').first().text().trim();
         const company = $el.find('h4, .base-search-card__subtitle, .result-card__subtitle').first().text().trim();
-        const location = $el.find('.job-search-card__location, .result-card__meta-item').first().text().trim();
+        const loc = $el.find('.job-search-card__location, .result-card__meta-item').first().text().trim();
         const link = $el.find('a.base-card__full-link, a.base-search-card__full-link, a').first().attr('href');
         const dateEl = $el.find('time');
         const date = dateEl.attr('datetime');
@@ -66,61 +59,78 @@ async function searchRole(role) {
         if (seen.has(key)) return;
         seen.add(key);
 
-        jobs.push({
+        allJobs.push({
           title,
           company: company || 'Unknown',
-          location: location || config.LOCATION,
+          location: loc || config.LOCATION,
           description: '',
           salary: null,
-          url: link || searchUrl,
+          url: link || apiUrl,
           source: 'LinkedIn',
           postedDate: date ? new Date(date) : null,
         });
+        pageJobs++;
       });
 
-      if (jobs.length > 0) return jobs;
-    } catch {
-      continue;
+      if (pageJobs === 0) break; // No more results
+      await delay(2000);
+    } catch (err) {
+      console.log(`[LinkedIn] Page ${page} failed: ${err.message}`);
+      if (page === 0) {
+        // Try main search page as fallback
+        try {
+          const fallbackJobs = await scrapeMainPage(query, location);
+          return fallbackJobs;
+        } catch {}
+      }
+      break;
     }
   }
 
-  // If API and page both fail, try browser if available
-  try {
-    const { execSync } = require('child_process');
-    const searchUrl = `https://www.linkedin.com/jobs/search/?keywords=${query}&location=${location}&f_TPR=r2592000&position=1&pageNum=0`;
-    execSync(`browser navigate "${searchUrl}"`, { timeout: 30000, encoding: 'utf8' });
-    await delay(3000);
-    try { execSync('browser act "Close the sign in modal"', { timeout: 8000 }); } catch {}
-    try { execSync('browser act "Scroll down"', { timeout: 8000 }); } catch {}
-    await delay(2000);
+  return allJobs;
+}
 
-    const jsCode = `JSON.stringify(Array.from(document.querySelectorAll('.base-card, .job-search-card, li')).filter(el => el.querySelector('h3, .base-search-card__title')).slice(0, 25).map(el => {const t = el.querySelector('h3, .base-search-card__title'); const c = el.querySelector('h4, .base-search-card__subtitle'); const l = el.querySelector('.job-search-card__location'); const d = el.querySelector('time'); const link = el.querySelector('a'); return {title: t ? t.textContent.trim() : '', company: c ? c.textContent.trim() : '', location: l ? l.textContent.trim() : '', date: d ? d.getAttribute('datetime') : '', link: link ? link.href : ''}}).filter(j => j.title.length > 3))`;
+async function scrapeMainPage(query, location) {
+  const url = `https://www.linkedin.com/jobs/search/?keywords=${query}&location=${location}&f_TPR=r2592000&position=1&pageNum=0`;
+  const resp = await axios.get(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      'Accept': 'text/html',
+    },
+    timeout: 15000,
+  });
 
-    const output = execSync(`browser console exec "${jsCode.replace(/"/g, '\\"')}"`, { timeout: 15000, encoding: 'utf8' });
-    const jsonMatch = output.match(/\[.*\]/s);
-    if (jsonMatch) {
-      const parsed = JSON.parse(jsonMatch[0]);
-      const seen = new Set();
-      return parsed.filter(j => {
-        if (!j.title) return false;
-        const key = `${j.title}|${j.company}`.toLowerCase();
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      }).map(j => ({
-        title: j.title,
-        company: j.company || 'Unknown',
-        location: j.location || config.LOCATION,
-        description: '',
-        salary: null,
-        url: j.link || searchUrl,
-        source: 'LinkedIn',
-        postedDate: j.date ? new Date(j.date) : null,
-      }));
-    }
-  } catch {}
+  const $ = cheerio.load(resp.data);
+  const jobs = [];
+  const seen = new Set();
 
-  return [];
+  $('.base-card, .base-search-card, .job-search-card').each((_, el) => {
+    const $el = $(el);
+    const title = $el.find('h3, .base-search-card__title').first().text().trim();
+    const company = $el.find('h4, .base-search-card__subtitle').first().text().trim();
+    const loc = $el.find('.job-search-card__location').first().text().trim();
+    const link = $el.find('a').first().attr('href');
+    const dateEl = $el.find('time');
+    const date = dateEl.attr('datetime');
+
+    if (!title || title.length < 4) return;
+    const key = `${title}|${company}`.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+
+    jobs.push({
+      title,
+      company: company || 'Unknown',
+      location: loc || config.LOCATION,
+      description: '',
+      salary: null,
+      url: link || url,
+      source: 'LinkedIn',
+      postedDate: date ? new Date(date) : null,
+    });
+  });
+
+  return jobs;
 }
 
 function delay(ms) {
